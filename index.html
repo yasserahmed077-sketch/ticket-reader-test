@@ -130,11 +130,25 @@ table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid 
   function cleanPlace(s) {
     return s.replace(/Terminal\s*[:.]?\s*\w?/ig, ' ').replace(/\s+/g, ' ').trim();
   }
+  function inReadingOrder(ws, h) {
+    var a = ws.slice().sort(function (p, q) { return p.y0 - q.y0; }), lines = [], cur = null;
+    a.forEach(function (w) { if (!cur || w.y0 - cur.y > h * 0.6) { cur = { y: w.y0, w: [] }; lines.push(cur); } cur.w.push(w); });
+    var out = [];
+    lines.forEach(function (l) { l.w.sort(function (p, q) { return p.x0 - q.x0; }); out = out.concat(l.w); });
+    return out;
+  }
   function parseLayout(words) {
     var H = {};
     words.forEach(function (w) {
       var t = w.t.toLowerCase().replace(/[^a-z]/g, '');
-      var key = t === 'from' ? 'from' : t === 'to' ? 'to' : t === 'flight' ? 'flight' : t === 'departure' ? 'dep' : t === 'arrival' ? 'arr' : t === 'last' ? 'last' : null;
+      var key = null;
+      if (t === 'to') key = 'to'; else if (t === 'last') key = 'last';
+      else if (t.length >= 4) {
+        if (lev(t, 'from') <= 1) key = 'from';
+        else if (t.length >= 5 && lev(t, 'flight') <= 2) key = 'flight';
+        else if (t.length >= 6 && lev(t, 'departure') <= 2) key = 'dep';
+        else if (t.length >= 5 && lev(t, 'arrival') <= 2) key = 'arr';
+      }
       if (key && !H[key]) H[key] = w;
     });
     if (!(H.from && H.to && H.dep && H.arr)) return null;
@@ -154,23 +168,23 @@ table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid 
     var anchors = body.filter(function (w) { return colOf(w) === 'dep' && /^\d{1,2}\s*[:.]\s*\d{2}$/.test(w.t); })
                       .sort(function (a, b) { return a.y0 - b.y0; });
     var segments = [];
+    var hs = body.map(function (w) { return w.y1 - w.y0; }).sort(function (p, q) { return p - q; }), hMed = hs[Math.floor(hs.length / 2)] || 20;
     anchors.forEach(function (a, i) {
-      var h = a.y1 - a.y0;
+      var h = hMed;
       var top = a.y0 - h * 0.8, bot = i + 1 < anchors.length ? anchors[i + 1].y0 - h * 0.8 : Infinity;
       var row = body.filter(function (w) { return w.y0 >= top && w.y0 < bot; });
       // Place text stops at the first detail line (Class / Cabin / Baggage / Fare ...).
       var stop = Infinity;
       row.forEach(function (w) { if (/^(class|cabin|baggage|fare|operated|marketed|booking|duration)/i.test(w.t) && w.y0 > a.y0 + h * 0.5 && w.y0 < stop) stop = w.y0; });
       function textOf(name, limit) {
-        return row.filter(function (w) { return colOf(w) === name && w.y0 < limit; })
-          .sort(function (p, q) { return (Math.abs(p.y0 - q.y0) > h * 0.6) ? p.y0 - q.y0 : p.x0 - q.x0; })
+        return inReadingOrder(row.filter(function (w) { return colOf(w) === name && w.y0 < limit; }), h)
           .map(function (w) { return w.t; }).join(' ');
       }
       var from = cleanPlace(textOf('from', stop)), to = cleanPlace(textOf('to', stop));
       var dd = findDates(textOf('dep', Infinity)), aa = findDates(textOf('arr', Infinity));
       var d1 = dd[0], d2 = aa[0];
       if (!d1 || !d2) {
-        var all = findDates(row.sort(function (p, q) { return (Math.abs(p.y0 - q.y0) > h * 0.6) ? p.y0 - q.y0 : p.x0 - q.x0; })
+        var all = findDates(inReadingOrder(row, h)
           .map(function (w) { return w.t; }).join(' ').split(/NVB|NVA|HVB/i)[0]);
         d1 = d1 || all[0]; d2 = d2 || all[1];
       }
