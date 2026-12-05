@@ -164,31 +164,67 @@ table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid 
       return name;
     }
     var body = words.filter(function (w) { return w.y0 > H.from.y1; });
-    // A row starts at a time (14:10) in the Departure column.
-    var anchors = body.filter(function (w) { return colOf(w) === 'dep' && /^\d{1,2}\s*[:.]\s*\d{2}$/.test(w.t); })
-                      .sort(function (a, b) { return a.y0 - b.y0; });
-    var segments = [];
+    if (!body.length) return null;
     var hs = body.map(function (w) { return w.y1 - w.y0; }).sort(function (p, q) { return p - q; }), hMed = hs[Math.floor(hs.length / 2)] || 20;
-    anchors.forEach(function (a, i) {
-      var h = hMed;
-      var top = a.y0 - h * 0.8, bot = i + 1 < anchors.length ? anchors[i + 1].y0 - h * 0.8 : Infinity;
-      var row = body.filter(function (w) { return w.y0 >= top && w.y0 < bot; });
-      // Place text stops at the first detail line (Class / Cabin / Baggage / Fare ...).
-      var stop = Infinity;
-      row.forEach(function (w) { if (/^(class|cabin|baggage|fare|operated|marketed|booking|duration)/i.test(w.t) && w.y0 > a.y0 + h * 0.5 && w.y0 < stop) stop = w.y0; });
-      function textOf(name, limit) {
-        return inReadingOrder(row.filter(function (w) { return colOf(w) === name && w.y0 < limit; }), h)
-          .map(function (w) { return w.t; }).join(' ');
+    // Group words into visual lines.
+    var lines = [];
+    body.slice().sort(function (p, q) { return p.y0 - q.y0; }).forEach(function (w) {
+      var last = lines[lines.length - 1];
+      if (!last || w.y0 - last.y0 > hMed * 0.6) lines.push({ y0: w.y0, y1: w.y1, w: [w] });
+      else { last.w.push(w); if (w.y1 > last.y1) last.y1 = w.y1; }
+    });
+    function lineText(line, name) {
+      return inReadingOrder(line.w.filter(function (w) { return colOf(w) === name; }), hMed)
+        .map(function (w) { return w.t; }).join(' ');
+    }
+    var DETAIL = /^(class|cabin|baggage|fare|operated|marketed|booking|duration|terminal|seat|e-?ticket)/i;
+    function hasTime(s) { return /\d{1,2}\s*[:.]\s*\d{2}/.test(s); }
+    function looksLikePlace(s) {
+      var letters = s.replace(/[^A-Za-z]/g, ''), upper = letters.replace(/[^A-Z]/g, '');
+      return letters.length >= 3 && !/\d/.test(s) && upper.length / letters.length > 0.8;
+    }
+    // A row starts on a line with a place name in the From column, once the open
+    // row has already shown its departure time (the place name often sits a line
+    // or two above the times on this kind of ticket).
+    var rows = [], cur = null;
+    lines.forEach(function (line, i) {
+      if (cur && cur.time < 0 && hasTime(lineText(line, 'dep'))) cur.time = i;
+      var ft = lineText(line, 'from');
+      if (!ft || DETAIL.test(ft) || !looksLikePlace(ft)) return;
+      if (cur && cur.time < 0) return;
+      cur = { start: i, time: -1 };
+      rows.push(cur);
+    });
+    var segments = [];
+    rows.forEach(function (row, ri) {
+      var end = ri + 1 < rows.length ? rows[ri + 1].start : lines.length;
+      var stop = end;
+      for (var i = row.start + 1; i < end; i++) {
+        var ft = lineText(lines[i], 'from');
+        if (!ft) continue;
+        if (DETAIL.test(ft) || !looksLikePlace(ft)) { stop = i; break; }
+      }
+      function textOf(name, upto) {
+        var out = [];
+        for (var i = row.start; i < upto; i++) {
+          var t = lineText(lines[i], name);
+          if (t) out.push(t);
+        }
+        return out.join(' ');
       }
       var from = cleanPlace(textOf('from', stop)), to = cleanPlace(textOf('to', stop));
-      var dd = findDates(textOf('dep', Infinity)), aa = findDates(textOf('arr', Infinity));
+      // Dates are read across the whole row: a stray footer or note line between
+      // the place names and the times should not hide them.
+      var dd = findDates(textOf('dep', end)), aa = findDates(textOf('arr', end));
       var d1 = dd[0], d2 = aa[0];
       if (!d1 || !d2) {
-        var all = findDates(inReadingOrder(row, h)
-          .map(function (w) { return w.t; }).join(' ').split(/NVB|NVA|HVB/i)[0]);
+        var allText = [];
+        for (var i = row.start; i < end; i++) allText.push(inReadingOrder(lines[i].w, hMed).map(function (w) { return w.t; }).join(' '));
+        var all = findDates(allText.join(' ').split(/NVB|NVA|HVB/i)[0]);
         d1 = d1 || all[0]; d2 = d2 || all[1];
       }
       if (!from && !to) return;
+      if (!d1 && !d2 && row.time < 0) return;
       segments.push({ from: from, to: to, depart: d1 && d1.iso, arrive: d2 && d2.iso, depart_raw: d1 ? d1.raw : '', arrive_raw: d2 ? d2.raw : '',
                       unclear: !(d1 && d2 && d1.ok && d2.ok) });
     });
